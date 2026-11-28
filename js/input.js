@@ -9,7 +9,8 @@ const Input = (() => {
     right:   ['ArrowRight', 'KeyD'],
     up:      ['ArrowUp', 'KeyW'],
     down:    ['ArrowDown', 'KeyS'],
-    jump:    ['KeyZ', 'Space', 'KeyK', 'KeyW', 'ArrowUp'],
+    // W/↑ 故意不算跳：菜单里 ↑↓ 用来移选择，而菜单把"跳"当"确认"，混进来按一下上就选中了
+    jump:    ['KeyZ', 'Space', 'KeyK'],
     action:  ['KeyX', 'KeyJ', 'KeyL', 'ShiftLeft', 'ShiftRight'],
     pause:   ['Escape', 'KeyP', 'Enter'],
     confirm: ['Enter', 'KeyZ', 'Space', 'KeyK'],
