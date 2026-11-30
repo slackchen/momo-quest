@@ -99,11 +99,97 @@ const Game = {
     if (!root) return;
     root.querySelectorAll('button').forEach(b => {
       const act = b.dataset.act;
+      if (act === 'fullscreen') return;   // 全屏单独绑定：要在事件回调里同步调用（Safari 要求用户手势）
       const on = e => { e.preventDefault(); Input.setTouch(act, true); AudioSys.unlock(); };
       const off = e => { e.preventDefault(); Input.setTouch(act, false); };
       b.addEventListener('touchstart', on, { passive: false }); b.addEventListener('touchend', off); b.addEventListener('touchcancel', off);
       b.addEventListener('mousedown', on); b.addEventListener('mouseup', off); b.addEventListener('mouseleave', off);
     });
+    const fs = root.querySelector('button[data-act="fullscreen"]');
+    if (fs) this.bindFsButton(fs);
+    this.bindStick();
+  },
+
+  // ---- 全屏切换按钮：右上角，轻点进出；不支持全屏 API 的设备（iPhone Safari）自动隐藏 ----
+  bindFsButton(btn) {
+    const de = document.documentElement;
+    if (!(de.requestFullscreen || de.webkitRequestFullscreen)) { btn.style.display = 'none'; return; }
+    const go = e => { e.preventDefault(); AudioSys.unlock(); this.toggleFullscreen(); };
+    btn.addEventListener('touchstart', go, { passive: false });
+    btn.addEventListener('mousedown', go);
+    const sync = () => {
+      const on = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      btn.textContent = on ? '还原' : '全屏';
+      btn.classList.toggle('on', on);
+    };
+    document.addEventListener('fullscreenchange', sync);
+    document.addEventListener('webkitfullscreenchange', sync);
+    sync();
+  },
+
+  // ---- 拖动式虚拟摇杆：左半屏任意位置按下，底盘浮到手指下；按住不松手拖到哪，方向就切到哪 ----
+  bindStick() {
+    const zone = document.getElementById('stickZone'), base = document.getElementById('stick'), knob = document.getElementById('stickKnob');
+    if (!zone || !base || !knob) return;
+    const R = 46;                // 摇杆半径：手柄帽相对圆心的最大偏移
+    const ON = 13, OFF = 7;      // 方向触发/回中阈值（px）：滞回，防止在临界点来回抖
+    const ACTS = ['left', 'right', 'up', 'down'];
+    const cur = Object.create(null);   // 摇杆当前压着的动作；去重，避免重复触发 Input 的按下边沿
+    let pid = -1, cx = 0, cy = 0, zx = 0, zy = 0;   // 拖动中的指针 id；底盘圆心与 zone 原点（屏幕坐标）
+
+    const set = (a, v) => { if (!!cur[a] !== v) { cur[a] = v; Input.setTouch(a, v); } };
+    const release = () => { for (const a of ACTS) set(a, false); };
+    const clampBase = (x, y) => {      // 底盘圆心留在 zone 内且不贴边，圆环完整可见
+      const m = R + 22;
+      return [Math.max(m, Math.min(zone.clientWidth - m, x)), Math.max(m, Math.min(zone.clientHeight - m, y))];
+    };
+    const rest = () => {               // 回到待机位（左下角）
+      base.style.transition = 'left .16s ease-out, top .16s ease-out';
+      [cx, cy] = clampBase(R + 52, zone.clientHeight - R - 44);
+      base.style.left = cx + 'px'; base.style.top = cy + 'px';
+    };
+    const drive = (x, y) => {          // 手柄帽跟随手指（超出半径就贴边），按偏移量判定方向
+      let dx = x - cx, dy = y - cy;
+      const d = Math.hypot(dx, dy) || 1, k = Math.min(1, R / d);
+      knob.style.transition = 'none';
+      knob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+      if (dx <= -ON) set('left', true); else if (dx > -OFF) set('left', false);
+      if (dx >= ON) set('right', true); else if (dx < OFF) set('right', false);
+      if (dy >= ON) set('down', true); else if (dy < OFF) set('down', false);
+      if (dy <= -ON) set('up', true); else if (dy > -OFF) set('up', false);
+    };
+
+    zone.addEventListener('pointerdown', e => {
+      if (pid !== -1) return;          // 已有一根手指在用摇杆，其余手指忽略
+      e.preventDefault();
+      const r = zone.getBoundingClientRect();
+      zx = r.left; zy = r.top;
+      pid = e.pointerId;
+      try { zone.setPointerCapture(pid); } catch {}   // 手指拖出 zone 也继续收 move/up
+      base.style.transition = 'none';
+      [cx, cy] = clampBase(e.clientX - zx, e.clientY - zy);
+      base.style.left = cx + 'px'; base.style.top = cy + 'px';
+      AudioSys.unlock();
+      drive(e.clientX - zx, e.clientY - zy);
+    });
+    zone.addEventListener('pointermove', e => {
+      if (e.pointerId !== pid) return;
+      e.preventDefault();
+      drive(e.clientX - zx, e.clientY - zy);
+    });
+    const up = e => {
+      if (e.pointerId !== pid) return;
+      pid = -1;
+      release();
+      knob.style.transition = 'transform .1s ease-out';   // 手柄帽弹回圆心
+      knob.style.transform = 'translate(0, 0)';
+      rest();
+    };
+    zone.addEventListener('pointerup', up);
+    zone.addEventListener('pointercancel', up);
+    // 切后台等场景 Input.releaseAll 会清空触屏状态，摇杆自己的记忆同步归零，底盘回位
+    addEventListener('blur', () => { pid = -1; release(); rest(); });
+    rest();
   },
 
   // ================================================================
@@ -131,7 +217,16 @@ const Game = {
   },
 
   toggleFullscreen() {
-    try { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen(); } catch (e) { /* ignore */ }
+    try {
+      const doc = document, de = doc.documentElement;
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        const r = (doc.exitFullscreen || doc.webkitExitFullscreen).call(doc);
+        if (r && r.catch) r.catch(() => {});
+      } else {
+        const r = (de.requestFullscreen || de.webkitRequestFullscreen).call(de);
+        if (r && r.catch) r.catch(() => {});   // 被拒绝时静默（环境不支持/用户手势失效）
+      }
+    } catch (e) { /* ignore */ }
   },
 
   update() { if (this.demo) this.demo.drive(this); if (this.signT > 0) this.signT--; },
